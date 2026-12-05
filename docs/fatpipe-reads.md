@@ -88,9 +88,20 @@ exactly once at a two-record page limit and preserved their unapplied amounts.
 The development fixture also exercised three ingest pages (3/3/1) and four
 API pages for each of the four prepayment and refund variants.
 
-Native vendor prepayments, customer refunds, and vendor refunds still need
-populated Bellwether verification. The corresponding public SDK factories
-support reads. The sample records for those three types need to be created
-from the Sage desktop. The lab reached Windows 11 build 26200.10075 after
-applying the Sage-recommended KB5132057 for the transaction-screen crash.
-The next desktop check requires a fresh Windows sign-in.
+After KB5132057 restored the lab transaction screens, the Bellwether desktop
+created seven vendor prepayments, seven customer refunds, and seven vendor
+refunds. The live connector ingested each variant with a three-record limit.
+At an API page limit of two, all four cash variants returned all seven records
+exactly once with their original amounts, stable IDs, and account links.
+
+A $1 application against a $2 prepayment left a $1 balance for both an invoice
+and a bill. Reconciling a customer and a vendor refund against matching credit
+memos cleared both balances. An incremental refresh starting after the
+original records were saved reflected these changes and excluded the
+zero-dollar settlements from payment results.
+
+Sage's vendor payment lines expose some advances and refunds under a
+PurchaseInvoice proxy GUID. The connector checks the native bill IDs before
+resolving a proxy. It uses the proxy's vendor, reference, posting date and
+absolute amount to match a single native cash transaction across advances and
+refunds. Unresolved or ambiguous proxies retain their SDK references.
