@@ -14,12 +14,7 @@ namespace Sage50Connector.Helpers
             return ReadTransactions<CustomerPayment, RefundBody>(
                 "CUSTOMER_REFUNDS", companyName, updatedAt, updatedBefore, includeMissingTimestamps,
                 customers: true, inventoryItems: false,
-                load: company =>
-                {
-                    var list = company.Factories.CustomerPaymentFactory.List();
-                    list.Load();
-                    return list;
-                },
+                load: LoadCustomerRefunds,
                 map: (refund, company, index) => new RefundBody
                 {
                     CustomerID = index.Resolve(refund.CustomerReference),
@@ -27,6 +22,12 @@ namespace Sage50Connector.Helpers
                     AccountGuid = ReferenceIndex.GuidOf(refund.AccountReference),
                     AmountRemaining = refund.AmountRemaining,
                     Lines = MapCashLines(refund.CustomerPaymentLines, "customerRefund", index),
+                },
+                relatedChanges: (company, refunds) =>
+                {
+                    var receipts = company.Factories.ReceiptFactory.List();
+                    return RefundSettlementChanges(refunds, receipts, () => receipts.Load(),
+                        receipt => UsedLines(receipt.ApplyToInvoiceLines).Select(line => line.InvoiceReference));
                 });
         }
 
@@ -36,12 +37,7 @@ namespace Sage50Connector.Helpers
             return ReadTransactions<VendorReceipt, RefundBody>(
                 "EXPENSE_REFUNDS", companyName, updatedAt, updatedBefore, includeMissingTimestamps,
                 customers: false, inventoryItems: false,
-                load: company =>
-                {
-                    var list = company.Factories.VendorReceiptFactory.List();
-                    list.Load();
-                    return list;
-                },
+                load: LoadVendorRefunds,
                 map: (refund, company, index) => new RefundBody
                 {
                     VendorID = index.Resolve(refund.VendorReference),
@@ -49,7 +45,61 @@ namespace Sage50Connector.Helpers
                     AccountGuid = ReferenceIndex.GuidOf(refund.AccountReference),
                     AmountRemaining = refund.AmountRemaining,
                     Lines = MapCashLines(refund.VendorReceiptLines, "vendorRefund", index),
+                },
+                relatedChanges: (company, refunds) =>
+                {
+                    var payments = company.Factories.PaymentFactory.List();
+                    return RefundSettlementChanges(refunds, payments, () => payments.Load(),
+                        payment => UsedLines(payment.ApplyToInvoiceLines).Select(line => line.InvoiceReference));
                 });
+        }
+
+        private static IEnumerable<CustomerPayment> LoadCustomerRefunds(Company company)
+        {
+            var list = company.Factories.CustomerPaymentFactory.List();
+            list.Load();
+            return list.ToList();
+        }
+
+        private static IEnumerable<VendorReceipt> LoadVendorRefunds(Company company)
+        {
+            var list = company.Factories.VendorReceiptFactory.List();
+            list.Load();
+            return list.ToList();
+        }
+
+        // Sage may report a refund as an invoice reference and does not update
+        // the refund's own LastSavedAt when a separate receipt or payment clears it.
+        private static HashSet<string> RefundIds(IEnumerable<Transaction> refunds)
+        {
+            return new HashSet<string>(refunds.Select(refund => ReferenceIndex.GuidOf(refund.Key))
+                .Where(id => id != null));
+        }
+
+        private static IReadOnlyDictionary<string, DateTime> RefundSettlementChanges<TSettlement>(
+            IEnumerable<Transaction> refunds, IEnumerable<TSettlement> settlements,
+            Action loadSettlements, Func<TSettlement, IEnumerable<EntityReference>> references)
+            where TSettlement : Transaction
+        {
+            var refundIds = RefundIds(refunds);
+            var changed = new Dictionary<string, DateTime>();
+            if (refundIds.Count == 0) return changed;
+
+            loadSettlements();
+            foreach (var settlement in settlements)
+            {
+                DateTime? modified = settlement.LastSavedAt;
+                if (!HasTimestamp(modified)) continue;
+                foreach (var reference in references(settlement))
+                {
+                    string id = ReferenceIndex.GuidOf(reference);
+                    if (refundIds.Contains(id) && (!changed.TryGetValue(id, out DateTime latest) || modified.Value > latest))
+                    {
+                        changed[id] = modified.Value;
+                    }
+                }
+            }
+            return changed;
         }
 
         private static List<CashLineBody> MapCashLines(
@@ -98,10 +148,11 @@ namespace Sage50Connector.Helpers
                 return InModifiedWindow(updated, after, before, includeMissingTimestamps);
             }
 
-            public bool IsAdvanceSettlement(Transaction settlement, IEnumerable<EntityReference> references)
+            public bool IsNonCashSettlement(Transaction settlement, IEnumerable<EntityReference> references,
+                Lazy<HashSet<string>> refundIds)
             {
                 return settlement.Amount == 0
-                    && references.Any(IsAdvance);
+                    && references.Any(reference => IsAdvance(reference) || refundIds.Value.Contains(ReferenceIndex.GuidOf(reference)));
             }
 
             public List<PrepaymentApplicationBody> For(string guid)

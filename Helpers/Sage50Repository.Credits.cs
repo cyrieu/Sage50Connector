@@ -115,7 +115,8 @@ namespace Sage50Connector.Helpers
         private List<TBody> ReadTransactions<TSource, TBody>(
             string entity, string companyName, string updatedAt, string updatedBefore,
             bool includeMissingTimestamps, bool customers, bool inventoryItems,
-            Func<Company, IEnumerable<TSource>> load, Func<TSource, Company, ReferenceIndex, TBody> map)
+            Func<Company, IEnumerable<TSource>> load, Func<TSource, Company, ReferenceIndex, TBody> map,
+            Func<Company, IEnumerable<TSource>, IReadOnlyDictionary<string, DateTime>> relatedChanges = null)
             where TSource : Transaction
             where TBody : TransactionBodyBase
         {
@@ -132,16 +133,24 @@ namespace Sage50Connector.Helpers
                     inventoryItems: inventoryItems, timer: timer);
                 timer.Stage("transaction Load()");
                 var records = load(company);
+                var changesById = relatedChanges?.Invoke(company, records);
                 int total = 0;
                 int withoutTimestamp = 0;
                 foreach (var source in records)
                 {
                     total++;
                     timer.Tick();
-                    if (!HasTimestamp(source.LastSavedAt)) withoutTimestamp++;
-                    if (!InModifiedWindow(source.LastSavedAt, after, before, includeMissingTimestamps)) continue;
+                    DateTime? modified = source.LastSavedAt;
+                    if (changesById != null && changesById.TryGetValue(ReferenceIndex.GuidOf(source.Key) ?? "", out DateTime related)
+                        && (!HasTimestamp(modified) || related > modified))
+                    {
+                        modified = related;
+                    }
+                    if (!HasTimestamp(modified)) withoutTimestamp++;
+                    if (!InModifiedWindow(modified, after, before, includeMissingTimestamps)) continue;
                     var body = map(source, company, index);
                     MapTransactionHeader(body, source, index);
+                    body.LastSavedAt = Timestamp(modified);
                     results.Add(body);
                 }
                 LogFilterOutcome(entity, total, withoutTimestamp, results.Count, after, before, includeMissingTimestamps);

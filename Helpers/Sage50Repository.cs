@@ -1094,6 +1094,8 @@ namespace Sage50Connector.Helpers
                 var advances = advanceList.ToList();
                 var applications = new PrepaymentApplications(
                     advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(PurchaseInvoice), typeof(AdvancePayment));
+                var refundIds = new Lazy<HashSet<string>>(() =>
+                    RefundIds(LoadVendorRefunds(CompanyManager.Instance.CurrentCompany)));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
@@ -1127,7 +1129,7 @@ namespace Sage50Connector.Helpers
                     var body = new ExpenseBody
                     {
                         VendorID = index.Resolve(payment.VendorReference),
-                        TransactionKind = applications.IsAdvanceSettlement(payment, usedInvoiceLines.Select(line => line.InvoiceReference))
+                        TransactionKind = applications.IsNonCashSettlement(payment, usedInvoiceLines.Select(line => line.InvoiceReference), refundIds)
                             ? "nonCashSettlement" : null,
                         Memo = payment.Memo,
                         PaymentMethod = payment.PaymentMethod,
@@ -1254,6 +1256,8 @@ namespace Sage50Connector.Helpers
                 var advances = advanceList.ToList();
                 var applications = new PrepaymentApplications(
                     advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(SalesInvoice), typeof(AdvanceReceipt));
+                var refundIds = new Lazy<HashSet<string>>(() =>
+                    RefundIds(LoadCustomerRefunds(CompanyManager.Instance.CurrentCompany)));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
@@ -1287,7 +1291,7 @@ namespace Sage50Connector.Helpers
                     var body = new InvoicePaymentBody
                     {
                         CustomerID = index.Resolve(receipt.CustomerReference),
-                        TransactionKind = applications.IsAdvanceSettlement(receipt, usedInvoiceLines.Select(line => line.InvoiceReference))
+                        TransactionKind = applications.IsNonCashSettlement(receipt, usedInvoiceLines.Select(line => line.InvoiceReference), refundIds)
                             ? "nonCashSettlement" : null,
                         ReceiptNumber = receipt.ReceiptNumber,
                         PaymentMethod = receipt.PaymentMethod,
