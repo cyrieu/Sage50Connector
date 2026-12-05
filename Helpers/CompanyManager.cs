@@ -121,6 +121,50 @@ namespace Sage50Connector.Helpers
             return myConnector.LookupCompanyIdentifier(Environment.MachineName, databaseName);
         }
 
+        internal CompanyIdentifier ResolveConfiguredCompany(string name, string guid, string databaseName)
+        {
+            bool hasGuid = !string.IsNullOrWhiteSpace(guid);
+            if (!string.IsNullOrWhiteSpace(databaseName))
+            {
+                try
+                {
+                    // A database lookup avoids catalog enumeration on installations
+                    // where the SDK's enumeration is broken.
+                    CompanyIdentifier company = ResolveByDatabaseName(databaseName);
+                    if (company != null && (!hasGuid || CompanyGuidMatches(company, guid)))
+                        return company;
+                }
+                catch (Exception ex)
+                {
+                    Program.WriteToFile("Direct lookup by saved database name failed; falling back to company enumeration: "
+                        + ex.GetType().Name + ": " + ex.Message);
+                }
+            }
+
+            if (!hasGuid)
+                return ListCompanies().FirstOrDefault(company =>
+                    string.Equals(company.CompanyName, name, StringComparison.Ordinal));
+
+            var matches = ListCompanies().Where(company => CompanyGuidMatches(company, guid)).ToList();
+            if (!string.IsNullOrWhiteSpace(databaseName))
+            {
+                CompanyIdentifier namedDatabase = matches.FirstOrDefault(company =>
+                    string.Equals(company.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase));
+                if (namedDatabase != null)
+                    return namedDatabase;
+            }
+
+            if (matches.Select(company => company.DatabaseName).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
+                throw new InvalidOperationException("Multiple Sage 50 databases share the configured company ID. Select the intended company again.");
+
+            return matches.FirstOrDefault();
+        }
+
+        private static bool CompanyGuidMatches(CompanyIdentifier company, string guid)
+        {
+            return Guid.TryParse(guid, out Guid configured) && company.Guid == configured;
+        }
+
         public CompanyIdentifier ResolveFolder(string folderPath)
         {
             if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
