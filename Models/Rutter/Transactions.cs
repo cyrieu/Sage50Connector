@@ -1,3 +1,4 @@
+using Newtonsoft.Json;
 using System.Collections.Generic;
 
 namespace Sage50Connector.Models.Rutter
@@ -164,6 +165,59 @@ namespace Sage50Connector.Models.Rutter
     {
     }
 
+    public class CreditMemoLineBody : ItemLineBodyBase
+    {
+        public string OriginalLineGuid { get; set; }
+        public string InvoiceGuid { get; set; }
+    }
+
+    public class CreditMemoBody : TransactionBodyBase
+    {
+        public string CustomerID { get; set; }
+        public string VendorID { get; set; }
+        public string PartyGuid { get; set; }
+        public string AccountGuid { get; set; }
+        public decimal AmountDue { get; set; }
+        public decimal? SalesTaxAmount { get; set; }
+        public decimal? FreightAmount { get; set; }
+        public string Memo { get; set; }
+        public List<CreditMemoLineBody> Lines { get; set; } = new List<CreditMemoLineBody>();
+    }
+
+    public class CashLineBody : TransactionLineBodyBase
+    {
+        public string AccountGuid { get; set; }
+    }
+
+    public class RefundBody : TransactionBodyBase
+    {
+        public string CustomerID { get; set; }
+        public string VendorID { get; set; }
+        public string PartyGuid { get; set; }
+        public string AccountGuid { get; set; }
+        public decimal AmountRemaining { get; set; }
+        public List<CashLineBody> Lines { get; set; } = new List<CashLineBody>();
+    }
+
+    public class PrepaymentApplicationBody
+    {
+        public string SettlementGuid { get; set; }
+        public string Date { get; set; }
+        public decimal AmountApplied { get; set; }
+        public List<PrepaymentApplicationLineBody> Lines { get; set; }
+    }
+
+    public class PrepaymentApplicationLineBody
+    {
+        public string ID { get; set; }
+        public string TransactionGuid { get; set; }
+        public string TransactionType { get; set; }
+        public decimal AmountPaid { get; set; }
+        public decimal DiscountAmount { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public decimal? AllocatedAmount { get; set; }
+    }
+
     /// <summary>A Sage PurchaseInvoice — accounts payable.</summary>
     public class BillBody : TransactionBodyBase
     {
@@ -213,6 +267,10 @@ namespace Sage50Connector.Models.Rutter
         /// read reports, so this links without any extra resolution.
         /// </summary>
         public string InvoiceGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string ReferencedTransactionType { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AllocatedAt { get; set; }
     }
 
     /// <summary>
@@ -224,6 +282,20 @@ namespace Sage50Connector.Models.Rutter
     {
         /// <summary>Vendor's Sage ID, matching the VENDORS platform_id.</summary>
         public string VendorID { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string TransactionKind { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public decimal? AmountRemaining { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string PartyGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AccountGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string FundingAccount { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<CashLineBody> PrepaymentLines { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<PrepaymentApplicationBody> Applications { get; set; }
 
         public string Memo { get; set; }
         public string PaymentMethod { get; set; }
@@ -249,6 +321,10 @@ namespace Sage50Connector.Models.Rutter
         public decimal DiscountAmount { get; set; }
         public string DiscountAccountID { get; set; }
         public string InvoiceGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string ReferencedTransactionType { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AllocatedAt { get; set; }
     }
 
     /// <summary>
@@ -269,6 +345,18 @@ namespace Sage50Connector.Models.Rutter
     {
         /// <summary>Customer's Sage ID, matching the CUSTOMERS platform_id.</summary>
         public string CustomerID { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string TransactionKind { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public decimal? AmountRemaining { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string PartyGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AccountGuid { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<CashLineBody> PrepaymentLines { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<PrepaymentApplicationBody> Applications { get; set; }
 
         public string ReceiptNumber { get; set; }
         public string PaymentMethod { get; set; }

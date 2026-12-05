@@ -9,7 +9,7 @@ using System.Reflection;
 
 namespace Sage50Connector.Helpers
 {
-    public class Sage50Repository
+    public partial class Sage50Repository
     {
         private static Sage50Repository m_sage50repository;
         CompanyManager m_compManager;
@@ -50,56 +50,13 @@ namespace Sage50Connector.Helpers
         }
         public string OpenCompany(string compName)
         {
-            // A known database name resolves directly via LookupCompanyIdentifier
-            // and does not need a full CompanyList() enumeration at all — this is
-            // what keeps a reconnect working even when Sage 50's company catalog
-            // enumeration is broken on this machine. Falls through to the
-            // enumeration-based match below on any failure (older configs saved
-            // before DatabaseName was captured have none to try).
-            if (!string.IsNullOrWhiteSpace(Program.DatabaseName))
-            {
-                try
-                {
-                    var identifier = m_compManager.ResolveByDatabaseName(Program.DatabaseName);
-                    if (identifier != null)
-                    {
-                        global::Sage50Connector.Program.WriteToFile(
-                            "Resolved company '" + identifier.CompanyName
-                                + "' directly by saved database name '" + Program.DatabaseName
-                                + "' (no CompanyList() enumeration needed).");
-                        return m_compManager.OpenCompany(identifier);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    global::Sage50Connector.Program.WriteToFile(
-                        "Direct lookup by saved database name '" + Program.DatabaseName
-                            + "' failed, falling back to full company enumeration: "
-                            + ex.GetType().Name + ": " + ex.Message);
-                }
-            }
-
-            var companyIdentifiers = m_compManager.Companies;
-            int index = companyIdentifiers.FindIndex(company =>
-                (!string.IsNullOrWhiteSpace(Program.CompanyGuid)
-                    && string.Equals(
-                        company.Guid.ToString(),
-                        Program.CompanyGuid,
-                        StringComparison.OrdinalIgnoreCase))
-                || string.Equals(
-                    company.CompanyName,
-                    compName,
-                    StringComparison.Ordinal));
-
-            if (index > -1)
-            {
-                return m_compManager.OpenSelectedCompany(index);
-            }
-            else
-            {
-
-                return "Error: There are no companies with that name";
-            }
+            CompanyIdentifier company = m_compManager.ResolveConfiguredCompany(
+                compName, Program.CompanyGuid, Program.DatabaseName);
+            return company == null
+                ? (string.IsNullOrWhiteSpace(Program.CompanyGuid)
+                    ? "Error: There are no companies with that name"
+                    : "Error: The configured Sage 50 company could not be found by its ID")
+                : m_compManager.OpenCompany(company);
         }
         public void CloseCompany()
         {
@@ -1132,6 +1089,11 @@ namespace Sage50Connector.Helpers
 
                 var payments = CompanyManager.Instance.CurrentCompany.Factories.PaymentFactory.List();
                 payments.Load();
+                var advanceList = CompanyManager.Instance.CurrentCompany.Factories.AdvancePaymentFactory.List();
+                advanceList.Load();
+                var advances = advanceList.ToList();
+                var applications = new PrepaymentApplications(
+                    advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(PurchaseInvoice), typeof(AdvancePayment));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
@@ -1143,11 +1105,20 @@ namespace Sage50Connector.Helpers
                 {
                     total++;
                     timer.Tick();
+                    if (applications.IsAdvance(payment.Key)) continue;
+                    bool changed = InModifiedWindow(payment.LastSavedAt, after, before, includeMissingTimestamps);
+                    if (!changed && !applications.HasAdvances) continue;
+                    var usedInvoiceLines = UsedLines(payment.ApplyToInvoiceLines).ToList();
+                    if (applications.HasAdvances)
+                    {
+                        applications.Add(payment, usedInvoiceLines.Select(line =>
+                            applications.Map(line, line.InvoiceReference, line.AmountPaid, line.DiscountAmount)).ToList());
+                    }
                     if (!HasTimestamp(payment.LastSavedAt))
                     {
                         withoutTimestamp++;
                     }
-                    if (!InModifiedWindow(payment.LastSavedAt, after, before, includeMissingTimestamps))
+                    if (!changed)
                     {
                         timer.Stage("transaction enumeration MoveNext()");
                         continue;
@@ -1156,6 +1127,8 @@ namespace Sage50Connector.Helpers
                     var body = new ExpenseBody
                     {
                         VendorID = index.Resolve(payment.VendorReference),
+                        TransactionKind = applications.IsAdvanceSettlement(payment, usedInvoiceLines.Select(line => line.InvoiceReference))
+                            ? "nonCashSettlement" : null,
                         Memo = payment.Memo,
                         PaymentMethod = payment.PaymentMethod,
                         DateSent = DateOnly(payment.DateSent),
@@ -1180,31 +1153,59 @@ namespace Sage50Connector.Helpers
                     }
 
                     timer.Stage("lines ApplyToInvoiceLines");
-                    if (payment.ApplyToInvoiceLines != null)
+                    foreach (var line in usedInvoiceLines)
                     {
-                        foreach (PaymentInvoiceLine line in payment.ApplyToInvoiceLines)
+                        var lineBody = new PaymentAppliedInvoiceLineBody
                         {
-                            if (!IsRealLine(line))
-                            {
-                                continue;
-                            }
-                            var lineBody = new PaymentAppliedInvoiceLineBody
-                            {
-                                LineType = "appliedToBill",
-                                AmountPaid = line.AmountPaid,
-                                DiscountAmount = line.DiscountAmount,
-                                DiscountAccountID = index.Resolve(line.DiscountAccountReference),
-                                InvoiceGuid = ReferenceIndex.GuidOf(line.InvoiceReference),
-                                JobGuid = ReferenceIndex.GuidOf(line.JobReference),
-                            };
-                            MapLineBase(lineBody, line, index);
-                            body.InvoiceLines.Add(lineBody);
-                            invoiceLineCount++;
-                        }
+                            LineType = "appliedToBill",
+                            AmountPaid = line.AmountPaid,
+                            DiscountAmount = line.DiscountAmount,
+                            DiscountAccountID = index.Resolve(line.DiscountAccountReference),
+                            InvoiceGuid = ReferenceIndex.GuidOf(line.InvoiceReference),
+                            ReferencedTransactionType = applications.ReferenceType(line.InvoiceReference),
+                            JobGuid = ReferenceIndex.GuidOf(line.JobReference),
+                        };
+                        MapLineBase(lineBody, line, index);
+                        body.InvoiceLines.Add(lineBody);
+                        invoiceLineCount++;
                     }
 
                     results.Add(body);
                     timer.Stage("transaction enumeration MoveNext()");
+                }
+
+                foreach (var advance in advances)
+                {
+                    string guid = ReferenceIndex.GuidOf(advance.Key);
+                    if (!applications.InWindow(advance, guid, after, before, includeMissingTimestamps)) continue;
+                    var activity = applications.For(guid);
+                    var body = new ExpenseBody
+                    {
+                        VendorID = index.Resolve(advance.VendorReference),
+                        PartyGuid = ReferenceIndex.GuidOf(advance.VendorReference),
+                        AccountGuid = ReferenceIndex.GuidOf(advance.AccountReference),
+                        TransactionKind = "prepayment",
+                        AmountRemaining = advance.AmountRemaining,
+                        FundingAccount = advance.FundingAccount,
+                        DateSent = DateOnly(advance.DateSent),
+                        IsElectronicPayment = advance.IsElectronicPayment,
+                        MainAddress = MapAddress(advance.MainAddress),
+                        PrepaymentLines = MapCashLines(advance.AdvancePaymentLines, "vendorPrepayment", index),
+                        Applications = activity,
+                        InvoiceLines = activity.SelectMany(application => application.Lines
+                            .Where(line => line.AllocatedAmount.HasValue)
+                            .Select(line => new PaymentAppliedInvoiceLineBody
+                            {
+                                ID = line.ID,
+                                InvoiceGuid = line.TransactionGuid,
+                                ReferencedTransactionType = line.TransactionType,
+                                AmountPaid = line.AllocatedAmount.Value,
+                                AllocatedAt = application.Date,
+                                LineType = "prepaymentAllocation",
+                            })).ToList(),
+                    };
+                    MapTransactionHeader(body, advance, index);
+                    results.Add(body);
                 }
 
                 LogFilterOutcome("EXPENSES", total, withoutTimestamp, results.Count, after, before, includeMissingTimestamps);
@@ -1248,6 +1249,11 @@ namespace Sage50Connector.Helpers
 
                 var receipts = CompanyManager.Instance.CurrentCompany.Factories.ReceiptFactory.List();
                 receipts.Load();
+                var advanceList = CompanyManager.Instance.CurrentCompany.Factories.AdvanceReceiptFactory.List();
+                advanceList.Load();
+                var advances = advanceList.ToList();
+                var applications = new PrepaymentApplications(
+                    advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(SalesInvoice), typeof(AdvanceReceipt));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
@@ -1259,11 +1265,20 @@ namespace Sage50Connector.Helpers
                 {
                     total++;
                     timer.Tick();
+                    if (applications.IsAdvance(receipt.Key)) continue;
+                    bool changed = InModifiedWindow(receipt.LastSavedAt, after, before, includeMissingTimestamps);
+                    if (!changed && !applications.HasAdvances) continue;
+                    var usedInvoiceLines = UsedLines(receipt.ApplyToInvoiceLines).ToList();
+                    if (applications.HasAdvances)
+                    {
+                        applications.Add(receipt, usedInvoiceLines.Select(line =>
+                            applications.Map(line, line.InvoiceReference, line.AmountPaid, line.DiscountAmount)).ToList());
+                    }
                     if (!HasTimestamp(receipt.LastSavedAt))
                     {
                         withoutTimestamp++;
                     }
-                    if (!InModifiedWindow(receipt.LastSavedAt, after, before, includeMissingTimestamps))
+                    if (!changed)
                     {
                         timer.Stage("transaction enumeration MoveNext()");
                         continue;
@@ -1272,6 +1287,8 @@ namespace Sage50Connector.Helpers
                     var body = new InvoicePaymentBody
                     {
                         CustomerID = index.Resolve(receipt.CustomerReference),
+                        TransactionKind = applications.IsAdvanceSettlement(receipt, usedInvoiceLines.Select(line => line.InvoiceReference))
+                            ? "nonCashSettlement" : null,
                         ReceiptNumber = receipt.ReceiptNumber,
                         PaymentMethod = receipt.PaymentMethod,
                         DepositTicketID = receipt.DepositTicketID,
@@ -1284,27 +1301,21 @@ namespace Sage50Connector.Helpers
                     MapTransactionHeader(body, receipt, index);
 
                     timer.Stage("lines ApplyToInvoiceLines");
-                    if (receipt.ApplyToInvoiceLines != null)
+                    foreach (var line in usedInvoiceLines)
                     {
-                        foreach (ReceiptInvoiceLine line in receipt.ApplyToInvoiceLines)
+                        var lineBody = new ReceiptAppliedInvoiceLineBody
                         {
-                            if (!IsRealLine(line))
-                            {
-                                continue;
-                            }
-                            var lineBody = new ReceiptAppliedInvoiceLineBody
-                            {
-                                LineType = "appliedToInvoice",
-                                AmountPaid = line.AmountPaid,
-                                DiscountAmount = line.DiscountAmount,
-                                DiscountAccountID = index.Resolve(line.DiscountAccountReference),
-                                InvoiceGuid = ReferenceIndex.GuidOf(line.InvoiceReference),
-                                JobGuid = ReferenceIndex.GuidOf(line.JobReference),
-                            };
-                            MapLineBase(lineBody, line, index);
-                            body.InvoiceLines.Add(lineBody);
-                            invoiceLineCount++;
-                        }
+                            LineType = "appliedToInvoice",
+                            AmountPaid = line.AmountPaid,
+                            DiscountAmount = line.DiscountAmount,
+                            DiscountAccountID = index.Resolve(line.DiscountAccountReference),
+                            InvoiceGuid = ReferenceIndex.GuidOf(line.InvoiceReference),
+                            ReferencedTransactionType = applications.ReferenceType(line.InvoiceReference),
+                            JobGuid = ReferenceIndex.GuidOf(line.JobReference),
+                        };
+                        MapLineBase(lineBody, line, index);
+                        body.InvoiceLines.Add(lineBody);
+                        invoiceLineCount++;
                     }
 
                     timer.Stage("lines ApplyToSalesLines");
@@ -1325,6 +1336,38 @@ namespace Sage50Connector.Helpers
 
                     results.Add(body);
                     timer.Stage("transaction enumeration MoveNext()");
+                }
+
+                foreach (var advance in advances)
+                {
+                    string guid = ReferenceIndex.GuidOf(advance.Key);
+                    if (!applications.InWindow(advance, guid, after, before, includeMissingTimestamps)) continue;
+                    var activity = applications.For(guid);
+                    var body = new InvoicePaymentBody
+                    {
+                        CustomerID = index.Resolve(advance.CustomerReference),
+                        PartyGuid = ReferenceIndex.GuidOf(advance.CustomerReference),
+                        AccountGuid = ReferenceIndex.GuidOf(advance.AccountReference),
+                        TransactionKind = "prepayment",
+                        AmountRemaining = advance.AmountRemaining,
+                        PaymentMethod = advance.PaymentMethod,
+                        MainAddress = MapAddress(advance.MainAddress),
+                        PrepaymentLines = MapCashLines(advance.AdvanceReceiptLines, "customerPrepayment", index),
+                        Applications = activity,
+                        InvoiceLines = activity.SelectMany(application => application.Lines
+                            .Where(line => line.AllocatedAmount.HasValue)
+                            .Select(line => new ReceiptAppliedInvoiceLineBody
+                            {
+                                ID = line.ID,
+                                InvoiceGuid = line.TransactionGuid,
+                                ReferencedTransactionType = line.TransactionType,
+                                AmountPaid = line.AllocatedAmount.Value,
+                                AllocatedAt = application.Date,
+                                LineType = "prepaymentAllocation",
+                            })).ToList(),
+                    };
+                    MapTransactionHeader(body, advance, index);
+                    results.Add(body);
                 }
 
                 LogFilterOutcome("INVOICE_PAYMENTS", total, withoutTimestamp, results.Count, after, before, includeMissingTimestamps);

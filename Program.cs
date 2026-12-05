@@ -101,6 +101,8 @@ namespace Sage50Connector
 
     public class Program
     {
+        private const string Sage50CapabilitiesHeader = "X-Rutter-Sage50-Capabilities";
+        private const string Sage50Capabilities = "fatpipe-reads";
         public static string CompanyName;
         public static string CompanyGuid;
         public static string DatabaseName;
@@ -1053,22 +1055,14 @@ namespace Sage50Connector
                 Helpers.SyncStatus.Instance.SetCheckingAuthorization();
                 try
                 {
-                    CompanyIdentifier company = Helpers.CompanyManager.Instance.Companies
-                        .FirstOrDefault(c =>
-                            (!string.IsNullOrWhiteSpace(CompanyGuid)
-                                && string.Equals(
-                                    c.Guid.ToString(),
-                                    CompanyGuid,
-                                    StringComparison.OrdinalIgnoreCase))
-                            || string.Equals(
-                                c.CompanyName,
-                                companyName,
-                                StringComparison.Ordinal));
+                    CompanyIdentifier company = Helpers.CompanyManager.Instance.ResolveConfiguredCompany(
+                        companyName, CompanyGuid, DatabaseName);
 
                     if (company == null)
                     {
-                        throw new InvalidOperationException(
-                            "There are no Sage 50 companies named '" + companyName + "'.");
+                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(CompanyGuid)
+                            ? "There are no Sage 50 companies named '" + companyName + "'."
+                            : "The configured Sage 50 company '" + companyName + "' could not be found by its ID.");
                     }
 
                     AuthorizationResult result = Helpers.Sage50Connector.Instance.RequestAccessResult(company);
@@ -1165,6 +1159,7 @@ namespace Sage50Connector
                 );
                 var request = new HttpRequestMessage(HttpMethod.Post, Config.IngestUrl);
                 request.Headers.Add(ConnectionProbe.IngestVersionHeaderName, ConnectionProbe.IngestVersion);
+                request.Headers.Add(Sage50CapabilitiesHeader, Sage50Capabilities);
                 request.Headers.Add("Authorization", $"Bearer {AccessKey}");
 
                 var requestBody = new
@@ -1581,6 +1576,22 @@ namespace Sage50Connector
                     WriteToFile(DateTime.Now + $": Retrieved {bills.Count} bills from Sage 50.");
                     data = bills.Cast<object>().ToList();
                     break;
+                case "INVOICE_CREDIT_MEMOS":
+                    data = Sage50Repository.Instance.GetCustomerCreditMemos(companyName, updatedAt, updatedBefore, includeMissing)
+                        .Cast<object>().ToList();
+                    break;
+                case "VENDOR_CREDITS":
+                    data = Sage50Repository.Instance.GetVendorCreditMemos(companyName, updatedAt, updatedBefore, includeMissing)
+                        .Cast<object>().ToList();
+                    break;
+                case "CUSTOMER_REFUNDS":
+                    data = Sage50Repository.Instance.GetCustomerRefunds(companyName, updatedAt, updatedBefore, includeMissing)
+                        .Cast<object>().ToList();
+                    break;
+                case "EXPENSE_REFUNDS":
+                    data = Sage50Repository.Instance.GetVendorRefunds(companyName, updatedAt, updatedBefore, includeMissing)
+                        .Cast<object>().ToList();
+                    break;
                 case "EXPENSES":
                     var expenses = Sage50Repository.Instance.GetExpenses(companyName, updatedAt, updatedBefore, includeMissing);
                     WriteToFile(DateTime.Now + $": Retrieved {expenses.Count} payments from Sage 50.");
@@ -1993,6 +2004,7 @@ namespace Sage50Connector
             using (var request = new HttpRequestMessage(HttpMethod.Post, Config.IngestUrl))
             {
                 request.Headers.Add(ConnectionProbe.IngestVersionHeaderName, ConnectionProbe.IngestVersion);
+                request.Headers.Add(Sage50CapabilitiesHeader, Sage50Capabilities);
                 request.Headers.Add("Authorization", $"Bearer {AccessKey}");
                 request.Content = new StringContent(jsonString, Encoding.UTF8, "application/json");
 
