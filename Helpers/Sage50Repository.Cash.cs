@@ -49,8 +49,10 @@ namespace Sage50Connector.Helpers
                 relatedChanges: (company, refunds) =>
                 {
                     var payments = company.Factories.PaymentFactory.List();
+                    var resolveReference = VendorSettlementReferences(company,
+                        refunds.Cast<Transaction>().Concat(LoadVendorAdvances(company)));
                     return RefundSettlementChanges(refunds, payments, () => payments.Load(),
-                        payment => UsedLines(payment.ApplyToInvoiceLines).Select(line => line.InvoiceReference));
+                        payment => UsedLines(payment.ApplyToInvoiceLines).Select(line => resolveReference(line.InvoiceReference)));
                 });
         }
 
@@ -68,12 +70,69 @@ namespace Sage50Connector.Helpers
             return list.ToList();
         }
 
+        private static List<AdvancePayment> LoadVendorAdvances(Company company)
+        {
+            var list = company.Factories.AdvancePaymentFactory.List();
+            list.Load();
+            return list.ToList();
+        }
+
         // Sage may report a refund as an invoice reference and does not update
         // the refund's own LastSavedAt when a separate receipt or payment clears it.
-        private static HashSet<string> RefundIds(IEnumerable<Transaction> refunds)
+        private static HashSet<string> TransactionIds(IEnumerable<Transaction> transactions)
         {
-            return new HashSet<string>(refunds.Select(refund => ReferenceIndex.GuidOf(refund.Key))
+            return new HashSet<string>(transactions.Select(transaction => ReferenceIndex.GuidOf(transaction.Key))
                 .Where(id => id != null));
+        }
+
+        private static Func<EntityReference, EntityReference> VendorSettlementReferences(
+            Company company, IEnumerable<Transaction> cashTransactions)
+        {
+            var cashByIdentity = cashTransactions
+                .Select(cash => new { Cash = cash, Identity = VendorCashIdentity(cash) })
+                .Where(row => row.Identity.HasValue)
+                .ToLookup(row => row.Identity.Value, row => row.Cash.Key);
+            if (cashByIdentity.Count == 0) return reference => reference;
+
+            var billIds = new Lazy<HashSet<string>>(() =>
+            {
+                var bills = company.Factories.PurchaseInvoiceFactory.List();
+                bills.Load();
+                return TransactionIds(bills);
+            });
+            var resolved = new Dictionary<string, EntityReference>();
+            return reference =>
+            {
+                string id = ReferenceIndex.GuidOf(reference);
+                if (id == null || reference.SpecializedType != typeof(PurchaseInvoice)) return reference;
+                if (resolved.TryGetValue(id, out EntityReference cached)) return cached;
+
+                // Sage AP can expose a cash transaction as a PurchaseInvoice proxy with
+                // its own GUID. Only inspect proxies absent from the native bill list.
+                EntityReference canonical = reference;
+                if (!billIds.Value.Contains(id) && reference.Load(company) is PurchaseInvoice proxy)
+                {
+                    var identity = VendorCashIdentity(proxy);
+                    if (identity.HasValue)
+                    {
+                        var matches = cashByIdentity[identity.Value].Take(2).ToList();
+                        if (matches.Count == 1) canonical = matches[0];
+                    }
+                }
+                resolved.Add(id, canonical);
+                return canonical;
+            };
+        }
+
+        private static (string Vendor, string Reference, string Date, decimal Amount)? VendorCashIdentity(Transaction source)
+        {
+            EntityReference vendor = source is AdvancePayment advance ? advance.VendorReference
+                : source is VendorReceipt refund ? refund.VendorReference
+                : (source as PurchaseInvoice)?.VendorReference;
+            string vendorId = ReferenceIndex.GuidOf(vendor);
+            string date = DateOnly(source.Date);
+            if (vendorId == null || date == null || string.IsNullOrWhiteSpace(source.ReferenceNumber)) return null;
+            return (vendorId, source.ReferenceNumber, date, Math.Abs(source.Amount));
         }
 
         private static IReadOnlyDictionary<string, DateTime> RefundSettlementChanges<TSettlement>(
@@ -81,7 +140,7 @@ namespace Sage50Connector.Helpers
             Action loadSettlements, Func<TSettlement, IEnumerable<EntityReference>> references)
             where TSettlement : Transaction
         {
-            var refundIds = RefundIds(refunds);
+            var refundIds = TransactionIds(refunds);
             var changed = new Dictionary<string, DateTime>();
             if (refundIds.Count == 0) return changed;
 

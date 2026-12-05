@@ -1089,13 +1089,14 @@ namespace Sage50Connector.Helpers
 
                 var payments = CompanyManager.Instance.CurrentCompany.Factories.PaymentFactory.List();
                 payments.Load();
-                var advanceList = CompanyManager.Instance.CurrentCompany.Factories.AdvancePaymentFactory.List();
-                advanceList.Load();
-                var advances = advanceList.ToList();
+                var company = CompanyManager.Instance.CurrentCompany;
+                var advances = LoadVendorAdvances(company);
                 var applications = new PrepaymentApplications(
                     advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(PurchaseInvoice), typeof(AdvancePayment));
-                var refundIds = new Lazy<HashSet<string>>(() =>
-                    RefundIds(LoadVendorRefunds(CompanyManager.Instance.CurrentCompany)));
+                var refunds = new Lazy<IEnumerable<VendorReceipt>>(() => LoadVendorRefunds(company));
+                var refundIds = new Lazy<HashSet<string>>(() => TransactionIds(refunds.Value));
+                var resolveReference = new Lazy<Func<EntityReference, EntityReference>>(() =>
+                    VendorSettlementReferences(company, advances.Cast<Transaction>().Concat(refunds.Value)));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
@@ -1114,7 +1115,7 @@ namespace Sage50Connector.Helpers
                     if (applications.HasAdvances)
                     {
                         applications.Add(payment, usedInvoiceLines.Select(line =>
-                            applications.Map(line, line.InvoiceReference, line.AmountPaid, line.DiscountAmount)).ToList());
+                            applications.Map(line, resolveReference.Value(line.InvoiceReference), line.AmountPaid, line.DiscountAmount)).ToList());
                     }
                     if (!HasTimestamp(payment.LastSavedAt))
                     {
@@ -1129,7 +1130,8 @@ namespace Sage50Connector.Helpers
                     var body = new ExpenseBody
                     {
                         VendorID = index.Resolve(payment.VendorReference),
-                        TransactionKind = applications.IsNonCashSettlement(payment, usedInvoiceLines.Select(line => line.InvoiceReference), refundIds)
+                        TransactionKind = applications.IsNonCashSettlement(payment,
+                            usedInvoiceLines.Select(line => resolveReference.Value(line.InvoiceReference)), refundIds)
                             ? "nonCashSettlement" : null,
                         Memo = payment.Memo,
                         PaymentMethod = payment.PaymentMethod,
@@ -1157,14 +1159,15 @@ namespace Sage50Connector.Helpers
                     timer.Stage("lines ApplyToInvoiceLines");
                     foreach (var line in usedInvoiceLines)
                     {
+                        var reference = resolveReference.Value(line.InvoiceReference);
                         var lineBody = new PaymentAppliedInvoiceLineBody
                         {
                             LineType = "appliedToBill",
                             AmountPaid = line.AmountPaid,
                             DiscountAmount = line.DiscountAmount,
                             DiscountAccountID = index.Resolve(line.DiscountAccountReference),
-                            InvoiceGuid = ReferenceIndex.GuidOf(line.InvoiceReference),
-                            ReferencedTransactionType = applications.ReferenceType(line.InvoiceReference),
+                            InvoiceGuid = ReferenceIndex.GuidOf(reference),
+                            ReferencedTransactionType = applications.ReferenceType(reference),
                             JobGuid = ReferenceIndex.GuidOf(line.JobReference),
                         };
                         MapLineBase(lineBody, line, index);
@@ -1257,7 +1260,7 @@ namespace Sage50Connector.Helpers
                 var applications = new PrepaymentApplications(
                     advances.Select(advance => ReferenceIndex.GuidOf(advance.Key)), typeof(SalesInvoice), typeof(AdvanceReceipt));
                 var refundIds = new Lazy<HashSet<string>>(() =>
-                    RefundIds(LoadCustomerRefunds(CompanyManager.Instance.CurrentCompany)));
+                    TransactionIds(LoadCustomerRefunds(CompanyManager.Instance.CurrentCompany)));
                 timer.Mark("Sage Load() returned");
                 timer.Stage("transaction enumeration MoveNext()");
 
