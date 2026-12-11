@@ -469,6 +469,101 @@ namespace Sage50Connector.Helpers
             return line != null && line.IsUsed;
         }
 
+        /// <summary>
+        /// Payment-only. FatPipe checks (Pylon #14958) keep a real expense
+        /// distribution in slots Sage marks unused. Invoices, bills, journal
+        /// entries, and receipts stay on <see cref="IsRealLine"/>. A failure
+        /// while reading an unused slot is not recoverable, so a blank padding
+        /// row cannot fail the sync.
+        /// </summary>
+        private static bool IsRecoverableUnusedExpenseLine(TransactionLine line)
+        {
+            if (line == null || line.IsUsed)
+            {
+                return false;
+            }
+
+            try
+            {
+                EntityReference account = line.AccountReference;
+                if (account == null || account.IsEmpty)
+                {
+                    return false;
+                }
+
+                return line.Amount != 0m;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool UnusedExpenseLineHasAccountOrAmount(TransactionLine line)
+        {
+            if (line == null)
+            {
+                return false;
+            }
+
+            bool hasAccount = false;
+            bool hasAmount = false;
+            try
+            {
+                EntityReference account = line.AccountReference;
+                hasAccount = account != null && !account.IsEmpty;
+            }
+            catch (Exception)
+            {
+                hasAccount = false;
+            }
+
+            try
+            {
+                hasAmount = line.Amount != 0m;
+            }
+            catch (Exception)
+            {
+                hasAmount = false;
+            }
+
+            return hasAccount || hasAmount;
+        }
+
+        /// <summary>
+        /// Payment invoice lines are read as AmountPaid first, then the base
+        /// line Amount. Either property can throw on an unused slot.
+        /// </summary>
+        private static bool UnusedInvoiceLineHasAmount(PaymentInvoiceLine line)
+        {
+            if (line == null)
+            {
+                return false;
+            }
+
+            bool hasAmountPaid = false;
+            bool hasAmount = false;
+            try
+            {
+                hasAmountPaid = line.AmountPaid != 0m;
+            }
+            catch (Exception)
+            {
+                hasAmountPaid = false;
+            }
+
+            try
+            {
+                hasAmount = line.Amount != 0m;
+            }
+            catch (Exception)
+            {
+                hasAmount = false;
+            }
+
+            return hasAmountPaid || hasAmount;
+        }
+
         private static SageAddressBody MapAddress(NameAndAddress source)
         {
             if (source == null)
@@ -1104,6 +1199,12 @@ namespace Sage50Connector.Helpers
                 int withoutTimestamp = 0;
                 int expenseLineCount = 0;
                 int invoiceLineCount = 0;
+                int unusedExpenseLines = 0;
+                int unusedExpenseWithAccountOrAmount = 0;
+                int recoveredUnusedExpenseLines = 0;
+                int paymentsWithRecoveredExpenseLines = 0;
+                int unusedInvoiceLines = 0;
+                int unusedInvoiceWithAmount = 0;
                 foreach (Payment payment in payments)
                 {
                     total++;
@@ -1144,19 +1245,55 @@ namespace Sage50Connector.Helpers
                     MapTransactionHeader(body, payment, index);
 
                     timer.Stage("lines ApplyToExpenseLines");
+                    bool recoveredOnThisPayment = false;
                     if (payment.ApplyToExpenseLines != null)
                     {
                         foreach (PaymentExpenseLine line in payment.ApplyToExpenseLines)
                         {
-                            if (!IsRealLine(line)) { continue; }
+                            if (!IsRealLine(line))
+                            {
+                                if (line != null)
+                                {
+                                    unusedExpenseLines++;
+                                    if (UnusedExpenseLineHasAccountOrAmount(line))
+                                    {
+                                        unusedExpenseWithAccountOrAmount++;
+                                    }
+                                }
+                                if (!IsRecoverableUnusedExpenseLine(line))
+                                {
+                                    continue;
+                                }
+                                recoveredUnusedExpenseLines++;
+                                recoveredOnThisPayment = true;
+                            }
                             body.ExpenseLines.Add(MakeItemLine<ExpenseLineBody>(
                                 line, "expense", line.Quantity, line.UnitPrice,
                                 line.InventoryItemReference, line.JobReference, index));
                             expenseLineCount++;
                         }
                     }
+                    if (recoveredOnThisPayment)
+                    {
+                        paymentsWithRecoveredExpenseLines++;
+                    }
 
                     timer.Stage("lines ApplyToInvoiceLines");
+                    if (payment.ApplyToInvoiceLines != null)
+                    {
+                        foreach (PaymentInvoiceLine line in payment.ApplyToInvoiceLines)
+                        {
+                            if (line == null || line.IsUsed)
+                            {
+                                continue;
+                            }
+                            unusedInvoiceLines++;
+                            if (UnusedInvoiceLineHasAmount(line))
+                            {
+                                unusedInvoiceWithAmount++;
+                            }
+                        }
+                    }
                     foreach (var line in usedInvoiceLines)
                     {
                         var reference = resolveReference.Value(line.InvoiceReference);
@@ -1218,6 +1355,13 @@ namespace Sage50Connector.Helpers
                     "EXPENSES: " + expenseLineCount + " expense line(s) and "
                         + invoiceLineCount + " applied-to-bill line(s) across "
                         + results.Count + " payment(s).");
+                global::Sage50Connector.Program.WriteToFile(
+                    "EXPENSES unused lines: unusedExpenseLines=" + unusedExpenseLines
+                        + " unusedExpenseWithAccountOrAmount=" + unusedExpenseWithAccountOrAmount
+                        + " recoveredUnusedExpenseLines=" + recoveredUnusedExpenseLines
+                        + " paymentsWithRecoveredExpenseLines=" + paymentsWithRecoveredExpenseLines
+                        + " unusedInvoiceLines=" + unusedInvoiceLines
+                        + " unusedInvoiceWithAmount=" + unusedInvoiceWithAmount + ".");
                 timer.Complete(results.Count);
                 return results;
             }
