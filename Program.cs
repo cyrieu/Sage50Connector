@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -245,6 +246,8 @@ namespace Sage50Connector
 
             InstallSageSessionCleanup();
             Helpers.SyncStatus.Instance.SetCompany(CompanyName);
+            Helpers.SyncStatus.Instance.RestoreLastSyncCompleted(
+                SyncCompletionStore.TryLoad(ConnectionId, CompanyGuid));
             Helpers.SyncStatus.Instance.SetIdle("Connecting…");
 
             WriteToFile(
@@ -265,7 +268,9 @@ namespace Sage50Connector
                     + "; ExecutablePath='"
                     + RuntimeEnvironment.ExecutablePath
                     + "'; ConnectorVersion="
-                    + AppVersion.Display
+                    + AppVersion.Release
+                    + "; AssemblyVersion="
+                    + AppVersion.AssemblyVersionText
             );
 
             try
@@ -794,6 +799,16 @@ namespace Sage50Connector
         private static readonly TimeSpan AuthorizationRetryDelay = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan AuthorizationWindowPollDelay = TimeSpan.FromMilliseconds(250);
 
+        /// <summary>How long the connector waits after Rutter reports the queue is empty.</summary>
+        private static readonly TimeSpan NoopSleep = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// Jobs acknowledged since the previous NOOP. A refresh cycle is that
+        /// burst: Rutter keeps serving the hourly batch until the queue is empty.
+        /// </summary>
+        private static int cycleSucceeded;
+        private static int cycleFailed;
+
         [System.Runtime.InteropServices.DllImport(
             "user32.dll",
             CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -833,6 +848,8 @@ namespace Sage50Connector
 
             bool firstIteration = true;
             int consecutivePollFailures = 0;
+            cycleSucceeded = 0;
+            cycleFailed = 0;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -929,6 +946,10 @@ namespace Sage50Connector
                                 break;
                             case "NOOP":
                                 WriteToFile(DateTime.Now + ": Received NOOP job, sleeping for 5 minutes.");
+                                // The queue is empty, so every entity Rutter enqueued
+                                // for this pass has been answered. Idle NOOPs (nothing
+                                // was queued) do not move the completion time.
+                                CompleteSyncCycle();
                                 // Hand the Sage connection back before going to sleep.
                                 // Sage licenses a limited number of concurrent
                                 // connections, and holding one for five idle minutes
@@ -936,8 +957,8 @@ namespace Sage50Connector
                                 // crash or kill during that window into a leaked seat.
                                 // Reopening costs a few seconds once every 5 minutes.
                                 Helpers.Sage50Connector.Instance.Shutdown();
-                                Helpers.SyncStatus.Instance.SetNothingRequested();
-                                await DelayInterruptible(TimeSpan.FromMinutes(5), cancellationToken);
+                                Helpers.SyncStatus.Instance.SetNothingRequested(NoopSleep);
+                                await DelayInterruptible(NoopSleep, cancellationToken);
                                 break;
                             default:
                                 // Must report, not just log. An unreported job stays
@@ -1160,6 +1181,8 @@ namespace Sage50Connector
                 var request = new HttpRequestMessage(HttpMethod.Post, Config.IngestUrl);
                 request.Headers.Add(ConnectionProbe.IngestVersionHeaderName, ConnectionProbe.IngestVersion);
                 request.Headers.Add(Sage50CapabilitiesHeader, Sage50Capabilities);
+                request.Headers.TryAddWithoutValidation(
+                    ConnectionProbe.ConnectorVersionHeaderName, AppVersion.Release);
                 request.Headers.Add("Authorization", $"Bearer {AccessKey}");
 
                 var requestBody = new
@@ -1253,6 +1276,7 @@ namespace Sage50Connector
                 {
                     SyncStatus.Instance.SetEntitySynced(job.platform_entity, count);
                     InvoiceFetchCache.Remove(job.job_id);
+                    NoteCycleJobSucceeded();
                 }
             });
         }
@@ -1361,6 +1385,7 @@ namespace Sage50Connector
                     {
                         Helpers.SyncStatus.Instance.SetEntitySynced(job.platform_entity, allRecords.Count);
                         JobFetchCache.Remove(job.job_id, job.platform_entity);
+                        NoteCycleJobSucceeded();
                     }
                 });
             }
@@ -1405,6 +1430,7 @@ namespace Sage50Connector
                 });
 
                 await PostToRutterAsync(jsonString, AccessKey);
+                NoteCycleJobFailed();
             }
         }
 
@@ -1678,6 +1704,7 @@ namespace Sage50Connector
             };
 
             await PostToRutterAsync(Serialize(errorObject), AccessKey);
+            NoteCycleJobFailed();
         }
 
         /// <summary>
@@ -1719,6 +1746,7 @@ namespace Sage50Connector
                 }), AccessKey);
 
                 Helpers.SyncStatus.Instance.SetEntitySynced(job.platform_entity, data.Count);
+                NoteCycleJobSucceeded();
             }
             catch (Exception ex) when (!(ex is ReportDeliveryException))
             {
@@ -1770,6 +1798,7 @@ namespace Sage50Connector
                 }), AccessKey);
 
                 Helpers.SyncStatus.Instance.SetEntitySynced(job.platform_entity, 1);
+                NoteCycleJobSucceeded();
             }
             catch (Exception ex) when (!(ex is ReportDeliveryException))
             {
@@ -1810,6 +1839,7 @@ namespace Sage50Connector
                     parameters = job.parameters,
                     platform_id = platformId,
                 }), AccessKey);
+                NoteCycleJobSucceeded();
             }
             catch (Exception ex) when (!(ex is ReportDeliveryException))
             {
@@ -1843,6 +1873,7 @@ namespace Sage50Connector
                 parameters = job.parameters,
                 error_message = ex.Message,
             }), AccessKey);
+            NoteCycleJobFailed();
         }
 
         /// <summary>
@@ -1894,6 +1925,7 @@ namespace Sage50Connector
                         });
 
                         await PostToRutterAsync(jsonString, AccessKey);
+                        NoteCycleJobSucceeded();
                     }
                     else
                     {
@@ -1926,6 +1958,7 @@ namespace Sage50Connector
                 });
 
                 await PostToRutterAsync(jsonString, AccessKey);
+                NoteCycleJobFailed();
             }
         }
 
@@ -2005,6 +2038,8 @@ namespace Sage50Connector
             {
                 request.Headers.Add(ConnectionProbe.IngestVersionHeaderName, ConnectionProbe.IngestVersion);
                 request.Headers.Add(Sage50CapabilitiesHeader, Sage50Capabilities);
+                request.Headers.TryAddWithoutValidation(
+                    ConnectionProbe.ConnectorVersionHeaderName, AppVersion.Release);
                 request.Headers.Add("Authorization", $"Bearer {AccessKey}");
                 request.Content = new StringContent(jsonString, Encoding.UTF8, "application/json");
 
@@ -2041,20 +2076,144 @@ namespace Sage50Connector
             }
         }
 
+        private static void NoteCycleJobSucceeded()
+        {
+            cycleSucceeded++;
+        }
+
+        private static void NoteCycleJobFailed()
+        {
+            cycleFailed++;
+        }
+
+        /// <summary>
+        /// NOOP means this pass is over: Rutter has no further job for the
+        /// connection. Stamp the completion time when at least one job in the
+        /// pass was acknowledged. A pass that only failed (or an idle poll that
+        /// found nothing queued) leaves the previous time in place.
+        ///
+        /// Individual job failures do not block the stamp. The hourly refresh
+        /// still re-reads the company, and a denied COM grant fails only
+        /// TRANSACTIONS while the other entities succeed. The log line carries
+        /// the failure count. Per-entity times stay on the list in the window.
+        /// </summary>
+        private static void CompleteSyncCycle()
+        {
+            int succeeded = cycleSucceeded;
+            int failed = cycleFailed;
+            cycleSucceeded = 0;
+            cycleFailed = 0;
+            if (succeeded == 0)
+            {
+                if (failed > 0)
+                {
+                    WriteToFile(
+                        DateTime.Now
+                            + ": Sync cycle finished with "
+                            + failed
+                            + " failed job(s) and no successful job; last sync completed time was not updated.");
+                }
+                return;
+            }
+
+            DateTime completed = DateTime.Now;
+            Helpers.SyncStatus.Instance.RecordCycleCompleted(completed);
+            try
+            {
+                SyncCompletionStore.Save(ConnectionId, CompanyGuid, CompanyName, completed);
+            }
+            catch (Exception ex)
+            {
+                WriteToFile(
+                    DateTime.Now + ": Could not save last sync completed time: " + ex.Message);
+            }
+
+            WriteToFile(
+                DateTime.Now
+                    + ": Sync cycle completed: "
+                    + SyncStatus.FormatCompleted(completed)
+                    + " ("
+                    + succeeded
+                    + " job(s) succeeded"
+                    + (failed == 0 ? "" : ", " + failed + " failed")
+                    + ").");
+        }
+
+        private static string DescribeStartupVersion()
+        {
+            string os = Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit";
+            string process = Environment.Is64BitProcess ? "64-bit" : "32-bit";
+            return "Rutter Sage 50 Connector version "
+                + AppVersion.Release
+                + " (assembly "
+                + AppVersion.AssemblyVersionText
+                + "); Sage SDK "
+                + SageSdkVersionText()
+                + "; OS "
+                + os
+                + "; process "
+                + process;
+        }
+
+        private static string SageSdkVersionText()
+        {
+            try
+            {
+                Assembly sdk = typeof(AuthorizationResult).Assembly;
+                string location = sdk.Location;
+                if (!string.IsNullOrEmpty(location))
+                {
+                    System.Diagnostics.FileVersionInfo info =
+                        System.Diagnostics.FileVersionInfo.GetVersionInfo(location);
+                    if (!string.IsNullOrWhiteSpace(info.FileVersion))
+                        return info.FileVersion;
+                }
+                Version version = sdk.GetName().Version;
+                return version == null ? "unknown" : version.ToString();
+            }
+            catch
+            {
+                return "unknown";
+            }
+        }
+
         private static readonly object logLock = new object();
+        private static volatile bool logSessionHeaderWritten;
 
         public static void WriteToFile(string message)
         {
             string logMessage = DateTime.Now.ToString() + ": " + message;
-            Console.WriteLine(logMessage);
 
-            // Ensure thread safety if the application becomes multi-threaded
+            // Build the header outside the lock. Loading the Sage assembly from
+            // inside the lock could deadlock if that load logged anything.
+            // There is no log rotation; this header is the first line of the
+            // process, including a run that fails before the startup block.
+            string header = null;
+            if (!logSessionHeaderWritten)
+                header = DateTime.Now.ToString() + ": " + DescribeStartupVersion();
+
             lock (logLock)
             {
+                bool writeHeader = header != null && !logSessionHeaderWritten;
+                if (writeHeader) logSessionHeaderWritten = true;
+
                 using (StreamWriter writer = new StreamWriter(ConnectorConfig.ResolveLogFilePath(), true))
                 {
+                    if (writeHeader) writer.WriteLine(header);
                     writer.WriteLine(logMessage);
                     writer.Close();
+                }
+
+                // A missing console must not drop the log line. WinExe runs
+                // usually have nowhere for stdout to go.
+                try
+                {
+                    if (writeHeader) Console.WriteLine(header);
+                    Console.WriteLine(logMessage);
+                }
+                catch
+                {
+                    // The file write above is the record that matters.
                 }
             }
         }

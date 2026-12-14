@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace Sage50Connector.Helpers
@@ -54,6 +55,10 @@ namespace Sage50Connector.Helpers
         private string currentEntity;
         private int recordsDone;
         private int recordsTotal;
+        /// <summary>
+        /// When the last full refresh cycle drained (Rutter returned NOOP after
+        /// at least one acknowledged job). Not the per-entity row time.
+        /// </summary>
         private DateTime? lastSyncAt;
         private string companyName;
         private SageAuthorizationState sageAuthorization = SageAuthorizationState.Unknown;
@@ -68,6 +73,39 @@ namespace Sage50Connector.Helpers
         public int RecordsDone { get { lock (gate) { return recordsDone; } } }
         public int RecordsTotal { get { lock (gate) { return recordsTotal; } } }
         public DateTime? LastSyncAt { get { lock (gate) { return lastSyncAt; } } }
+
+        /// <summary>
+        /// Window text. Local time, or "not yet" before the first drained cycle.
+        /// </summary>
+        public string LastSyncCompletedLine
+        {
+            get
+            {
+                DateTime? at = LastSyncAt;
+                return at.HasValue
+                    ? "Last sync completed: " + FormatCompleted(at.Value)
+                    : "Last sync completed: not yet";
+            }
+        }
+
+        /// <summary>Short form for the tray tooltip, which is limited to 63 characters.</summary>
+        public string LastSyncCompletedTip
+        {
+            get
+            {
+                DateTime? at = LastSyncAt;
+                return at.HasValue
+                    ? "Last sync " + at.Value.ToString("MMM d, h:mm tt", CultureInfo.InvariantCulture)
+                    : "Last sync: not yet";
+            }
+        }
+
+        /// <summary>Example: Dec 15, 2026 8:24 AM. Local clock, English month names so logs stay stable.</summary>
+        public static string FormatCompleted(DateTime completedLocal)
+        {
+            return completedLocal.ToString("MMM d, yyyy h:mm tt", CultureInfo.InvariantCulture);
+        }
+
         public string CompanyName { get { lock (gate) { return companyName; } } }
         public SageAuthorizationState SageAuthorization { get { lock (gate) { return sageAuthorization; } } }
         public SageAuthorizationState ComAuthorization { get { lock (gate) { return comAuthorization; } } }
@@ -104,14 +142,17 @@ namespace Sage50Connector.Helpers
         /// The active company changed. Entity totals and Sage approval belong to
         /// the company that was syncing; showing them for the next one would be
         /// a lie, and an approval flag would skip the new company's prompt.
+        /// The cycle completion time is the one saved for the company now in
+        /// sage50Config.json.
         /// </summary>
         public void ResetForCompany(string company)
         {
+            DateTime? completed = SyncCompletionStore.TryLoadActive();
             lock (gate)
             {
                 companyName = company;
                 entities.Clear();
-                lastSyncAt = null;
+                lastSyncAt = completed;
                 state = ConnectorState.Starting;
                 message = "Switching to " + (company ?? "the selected company") + "…";
                 currentEntity = null;
@@ -180,24 +221,35 @@ namespace Sage50Connector.Helpers
         }
 
         /// <summary>
-        /// Rutter had no work queued.
-        ///
-        /// Worth its own message rather than "up to date": the connector cannot
-        /// decide to send data, it can only answer what Rutter asks for. Pressing
-        /// "Sync now" when nothing is queued genuinely does nothing, and saying so
-        /// is better than a button that looks broken.
+        /// Rutter's queue is empty. The connector cannot decide to send data; it
+        /// only answers what Rutter asks for, then waits out this interval.
         /// </summary>
-        public void SetNothingRequested()
+        public void SetNothingRequested(TimeSpan nextCheck)
         {
+            int minutes = (int)Math.Round(nextCheck.TotalMinutes);
+            if (minutes < 1) minutes = 1;
             lock (gate)
             {
                 state = ConnectorState.Idle;
                 currentEntity = null;
                 recordsDone = 0;
                 recordsTotal = 0;
-                message = "Connected. Rutter has not requested any data — checked "
-                    + DateTime.Now.ToString("t") + ", checking again in 5 minutes.";
+                message = "Idle, next check in ~" + minutes + " min.";
             }
+            Raise();
+        }
+
+        /// <summary>Show a persisted cycle time without treating it as a new completion.</summary>
+        public void RestoreLastSyncCompleted(DateTime? completedLocal)
+        {
+            lock (gate) { lastSyncAt = completedLocal; }
+            Raise();
+        }
+
+        /// <summary>A refresh cycle drained successfully. Does not change Syncing/Idle.</summary>
+        public void RecordCycleCompleted(DateTime completedLocal)
+        {
+            lock (gate) { lastSyncAt = completedLocal; }
             Raise();
         }
 
@@ -333,7 +385,6 @@ namespace Sage50Connector.Helpers
                 }
                 stat.RecordCount = recordCount;
                 stat.LastSyncedAt = DateTime.Now;
-                lastSyncAt = DateTime.Now;
             }
             Raise();
         }

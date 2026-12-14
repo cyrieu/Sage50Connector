@@ -89,6 +89,7 @@
     <Compile Include="Helpers\Sage50Repository.cs" />
     <Compile Include="Helpers\Sage50Repository.Credits.cs" />
     <Compile Include="Helpers\Sage50Repository.Cash.cs" />
+    <Compile Include="Helpers\SyncCompletionStore.cs" />
     <Compile Include="Helpers\SyncStatus.cs" />
     <Compile Include="Models\Rutter\ChartofCustomer.cs" />
     <Compile Include="Models\Rutter\ChartofVendor.cs" />

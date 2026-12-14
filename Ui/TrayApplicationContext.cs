@@ -232,9 +232,9 @@ namespace Sage50Connector.Ui
         {
             SyncStatus s = SyncStatus.Instance;
 
-            string tip = RuntimeEnvironment.TrayStatusPrefix + (s.Message ?? string.Empty);
-            // NotifyIcon.Text throws above 63 characters.
-            if (tip.Length > 60) tip = tip.Substring(0, 57) + "…";
+            string tip = WithLastSyncTip(
+                RuntimeEnvironment.TrayStatusPrefix + (s.Message ?? string.Empty),
+                s.LastSyncCompletedTip);
             try { trayIcon.Text = tip; } catch { }
 
             // Tell the user once — repeating it every poll would be nagging.
@@ -266,11 +266,27 @@ namespace Sage50Connector.Ui
                 || s.UpdateAvailability == UpdateAvailability.RequiredUpdate)
             {
                 // Keep tip short; full detail is in Check for updates / status form.
-                string prefix = RuntimeEnvironment.TrayStatusPrefix;
-                string updateTip = prefix + "Update " + (s.AvailableVersion ?? "") + " available";
-                if (updateTip.Length > 60) updateTip = updateTip.Substring(0, 57) + "…";
+                string updateTip = WithLastSyncTip(
+                    RuntimeEnvironment.TrayStatusPrefix + "Update " + (s.AvailableVersion ?? "") + " available",
+                    s.LastSyncCompletedTip);
                 try { trayIcon.Text = updateTip; } catch { }
             }
+        }
+
+        /// <summary>
+        /// NotifyIcon.Text throws above 63 characters. Keep the status, and append
+        /// the last-sync time only when both still fit.
+        /// </summary>
+        private static string WithLastSyncTip(string status, string lastSync)
+        {
+            string tip = status ?? string.Empty;
+            if (!string.IsNullOrEmpty(lastSync))
+            {
+                string combined = tip + " | " + lastSync;
+                if (combined.Length <= 63) tip = combined;
+            }
+            if (tip.Length <= 63) return tip;
+            return tip.Substring(0, 62) + "…";
         }
 
         /// <summary>

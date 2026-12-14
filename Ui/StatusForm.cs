@@ -296,9 +296,7 @@ namespace Sage50Connector.Ui
                 }
             }
 
-            lastSyncLabel.Text = s.LastSyncAt.HasValue
-                ? "Last synced " + s.LastSyncAt.Value.ToString("g")
-                : "Not synced yet";
+            lastSyncLabel.Text = s.LastSyncCompletedLine;
 
             versionLabel.Text = "Version " + AppVersion.Display
                 + (RuntimeEnvironment.IsInstalled ? "" : " (development build)");

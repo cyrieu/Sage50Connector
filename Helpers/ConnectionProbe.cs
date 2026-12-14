@@ -62,6 +62,14 @@ namespace Sage50Connector.Helpers
     {
         internal const string IngestVersionHeaderName = "X-Rutter-Version";
         internal const string IngestVersion = "2024-04-30";
+
+        /// <summary>
+        /// Customer-facing connector release on every ingest poll and report.
+        /// Header only: the ingest JSON body is schema-checked, and an extra
+        /// connector_version field is not sent unless that schema is known to
+        /// ignore unknown properties.
+        /// </summary>
+        internal const string ConnectorVersionHeaderName = "X-Rutter-Connector-Version";
         internal const string DisconnectedMessage =
             "This Rutter connection was removed or its access was revoked. Reconnect this company through Rutter Link.";
         internal const string UnreachableMessage =
@@ -138,6 +146,7 @@ namespace Sage50Connector.Helpers
                     client.Timeout = Timeout;
                     var request = new HttpRequestMessage(HttpMethod.Post, url);
                     request.Headers.TryAddWithoutValidation(IngestVersionHeaderName, IngestVersion);
+                    request.Headers.TryAddWithoutValidation(ConnectorVersionHeaderName, AppVersion.Release);
                     request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessKey);
                     // Property names are already the wire casing. Do not run this
                     // through a contract resolver that would rename them.
