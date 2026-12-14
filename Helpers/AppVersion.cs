@@ -50,6 +50,50 @@ namespace Sage50Connector.Helpers
         }
 
         /// <summary>
+        /// Customer-facing release sent to Rutter (AssemblyInformationalVersion,
+        /// falling back to <see cref="Display"/>). Example: 1.1.16.
+        /// </summary>
+        internal static string Release
+        {
+            get
+            {
+                try
+                {
+                    Assembly asm = Assembly.GetExecutingAssembly();
+                    object[] attrs = asm.GetCustomAttributes(
+                        typeof(AssemblyInformationalVersionAttribute), false);
+                    if (attrs != null && attrs.Length > 0)
+                    {
+                        string text = ((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion;
+                        if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+                    }
+                }
+                catch
+                {
+                    // Fall through to the file version.
+                }
+                return Display;
+            }
+        }
+
+        /// <summary>AssemblyVersion, four parts, e.g. 1.1.16.0.</summary>
+        internal static string AssemblyVersionText
+        {
+            get
+            {
+                try
+                {
+                    Version version = Assembly.GetExecutingAssembly().GetName().Version;
+                    return version == null ? "0.0.0.0" : version.ToString();
+                }
+                catch
+                {
+                    return "0.0.0.0";
+                }
+            }
+        }
+
+        /// <summary>
         /// Compare three-part release versions (1.2.3). Ignores revision.
         /// Returns &gt;0 if a is newer than b.
         /// </summary>
