@@ -26,6 +26,15 @@
 #   SAGE50_MIN_VERSION              min_version in release.json (default 1.0.0)
 #   SAGE50_PUBLISH_BUCKET / SAGE50_PUBLISH_REGION  (see publish-release.sh)
 #   SAGE50_VM_PROBE_ONLY=1          only run a trivial VM probe and exit
+#   SAGE50_BUILD_ONLY=1             stop, build origin/master on the VM, round-trip
+#                                   the unsigned EXE through blob staging, then exit
+#                                   (no signing, no publish, no release dir)
+#
+# Azure auth: if SAGE50_AZURE_SP_FILE (default
+# /home/box/secrets/azure-sp/sage50-release-ai.json, keys appId/password/tenant)
+# exists, az runs in an isolated AZURE_CONFIG_DIR (default
+# ~/.azure-sage50-sp) signed in as that service principal; otherwise the
+# current az login is used.
 set -euo pipefail
 set +x
 
@@ -41,6 +50,17 @@ subscription="${SAGE50_SIGNING_SUBSCRIPTION:-b9e10025-f93a-4383-9d47-c6d37f072ad
 endpoint="${SAGE50_SIGNING_ENDPOINT:-https://eus.codesigning.azure.net/}"
 alias="${SAGE50_SIGNING_ACCOUNT:-RutterSigning}/${SAGE50_SIGNING_CERTIFICATE_PROFILE:-DynamicsCertificate}"
 export AWS_PROFILE="${AWS_PROFILE:-ai-s3-publisher}"
+
+sp_file="${SAGE50_AZURE_SP_FILE:-/home/box/secrets/azure-sp/sage50-release-ai.json}"
+if [ -f "$sp_file" ]; then
+  export AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-$HOME/.azure-sage50-sp}"
+  if ! az account show -o none 2>/dev/null; then
+    echo "signing in to Azure as service principal from $sp_file (isolated AZURE_CONFIG_DIR)"
+    az login --service-principal \
+      -u "$(jq -r .appId "$sp_file")" -p "$(jq -r .password "$sp_file")" \
+      --tenant "$(jq -r .tenant "$sp_file")" -o none --only-show-errors
+  fi
+fi
 
 for command in az perl curl jq; do
   command -v "$command" >/dev/null || { echo "missing required command: $command" >&2; exit 1; }
@@ -187,9 +207,14 @@ command -v jsign >/dev/null || { echo "missing required command: jsign" >&2; exi
 git -C "$repo_root" fetch -q origin '+refs/heads/master:refs/remotes/origin/master'
 expected_head=$(git -C "$repo_root" rev-parse HEAD)
 expected_remote_head=$(git -C "$repo_root" rev-parse origin/master)
-[ "$expected_head" = "$expected_remote_head" ] || {
-  echo 'HEAD does not match origin/master; push the intended release first' >&2; exit 1; }
-expected_short=$(git -C "$repo_root" rev-parse --short HEAD)
+build_only="${SAGE50_BUILD_ONLY:-0}"
+if [ "$build_only" = 1 ]; then
+  expected_short=$(git -C "$repo_root" rev-parse --short origin/master)
+else
+  [ "$expected_head" = "$expected_remote_head" ] || {
+    echo 'HEAD does not match origin/master; push the intended release first' >&2; exit 1; }
+  expected_short=$(git -C "$repo_root" rev-parse --short HEAD)
+fi
 release_dir="$repo_root/artifacts/sage50-release-$expected_short"
 [ ! -e "$release_dir" ] || {
   echo "release already exists and will not be overwritten: $release_dir" >&2; exit 1; }
@@ -205,7 +230,7 @@ grep -q "AssemblyVersion(\"$asm_version\")" "$assembly_info" || {
   echo "AssemblyInfo.cs AssemblyVersion must match Version.props ($asm_version)" >&2; exit 1; }
 echo "Releasing version $msi_version (assembly $asm_version) @ $expected_short via run-command on $vm_name"
 
-if [ "${SAGE50_SKIP_PUBLISH:-0}" != "1" ]; then
+if [ "$build_only" != 1 ] && [ "${SAGE50_SKIP_PUBLISH:-0}" != "1" ]; then
   for command in aws zip; do
     command -v "$command" >/dev/null || {
       echo "$command required to publish (or set SAGE50_SKIP_PUBLISH=1 for sign-only)" >&2; exit 1; }
@@ -217,9 +242,12 @@ if [ "${SAGE50_SKIP_PUBLISH:-0}" != "1" ]; then
 fi
 
 # Signing token first: fail before touching the VM if signing access is missing.
-signing_token=$(az account get-access-token --subscription "$subscription" \
-  --resource https://codesigning.azure.net --query accessToken --output tsv)
-[ -n "$signing_token" ] || { echo 'could not get an Azure Trusted Signing token' >&2; exit 1; }
+signing_token=
+if [ "$build_only" != 1 ]; then
+  signing_token=$(az account get-access-token --subscription "$subscription" \
+    --resource https://codesigning.azure.net --query accessToken --output tsv)
+  [ -n "$signing_token" ] || { echo 'could not get an Azure Trusted Signing token' >&2; exit 1; }
+fi
 
 # --- private staging storage (idempotent) ---------------------------------
 location=$(az vm show --subscription "$vm_sub" -g "$vm_rg" -n "$vm_name" --query location -o tsv)
@@ -276,6 +304,14 @@ vm_script "$script_dir/build.ps1"
 vm_run "$body_probe"
 head=$(printf '%s\n' "$VM_OUT" | sed -n 's/^HEAD: \([0-9a-f]*\).*/\1/p' | tail -1)
 [ "$head" = "$expected_short" ] || { echo "VM built unexpected commit: expected $expected_short, got $head" >&2; exit 1; }
+
+if [ "$build_only" = 1 ]; then
+  echo '== staging round trip (unsigned EXE: VM -> blob -> here -> blob -> VM temp)'
+  vm_pull "$repo_vm\\bin\\Release\\Sage50Connector.exe" "$work/Sage50Connector.exe"
+  vm_push "$work/Sage50Connector.exe" 'C:\Windows\Temp\sage50-roundtrip.exe'
+  echo "BUILD + STAGING OK @ $expected_short (unsigned EXE sha256 $(sha256 "$work/Sage50Connector.exe"))"
+  exit 0
+fi
 
 mkdir -p "$release_dir"
 exe="$release_dir/Sage50Connector.exe"
