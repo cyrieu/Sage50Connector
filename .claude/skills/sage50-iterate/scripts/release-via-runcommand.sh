@@ -92,12 +92,13 @@ trap cleanup EXIT
 # env, git on PATH, no progress bars) and an exit marker, converts to CRLF,
 # runs it with az vm run-command invoke, prints stdout/stderr, and fails unless
 # the marker reports exit 0. Parameter values (SAS URLs) are never echoed.
+# Parameters must be cmd.exe-safe (no '&', spaces or quotes); SAS URLs are hex-encoded.
 VM_OUT=
 vm_run() {
   local body=$1; shift
   local ps="$work/step-$RANDOM.ps1" json="$work/out-$RANDOM.json"
   {
-    echo 'param([string]$SasUrl = "", [string]$Path = "", [string]$Sha256 = "")'
+    echo 'param([string]$SasHex = "", [string]$Path = "", [string]$Sha256 = "")'
     cat <<'PS'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -107,6 +108,13 @@ $env:GIT_CONFIG_KEY_0 = 'safe.directory'
 $env:GIT_CONFIG_VALUE_0 = '*'
 $env:Path = 'C:\Program Files\Git\cmd;' + $env:Path
 $rc = 0
+# SAS URLs arrive hex-encoded: run-command passes parameters through cmd.exe,
+# which would split a raw URL at every '&'.
+$SasUrl = ''
+if ($SasHex) {
+  $bytes = for ($i = 0; $i -lt $SasHex.Length; $i += 2) { [Convert]::ToByte($SasHex.Substring($i, 2), 16) }
+  $SasUrl = [Text.Encoding]::ASCII.GetString([byte[]]$bytes)
+}
 try {
 PS
     cat "$body"
@@ -274,7 +282,7 @@ vm_pull() {
   local name wurl vm_sha sha
   name=$(basename "$2")
   wurl=$(sas "$name" cw)
-  vm_run "$body_upload" "SasUrl=$wurl" "Path=$1"
+  vm_run "$body_upload" "SasHex=$(hex "$wurl")" "Path=$1"
   vm_sha=$(printf '%s\n' "$VM_OUT" | sed -n 's/^UPLOADED_SHA256=\([0-9A-Fa-f]*\).*/\1/p' | tail -1)
   az storage blob download --account-name "$storage_account" --account-key "$storage_key" \
     -c "$container" -n "$run_id/$name" -f "$2" -o none --only-show-errors --overwrite
@@ -289,8 +297,9 @@ vm_push() {
   az storage blob upload --account-name "$storage_account" --account-key "$storage_key" \
     -c "$container" -n "$run_id/$name" -f "$1" -o none --only-show-errors --overwrite
   rurl=$(sas "$name" r)
-  vm_run "$body_download" "SasUrl=$rurl" "Path=$2" "Sha256=$(sha256 "$1")"
+  vm_run "$body_download" "SasHex=$(hex "$rurl")" "Path=$2" "Sha256=$(sha256 "$1")"
 }
+hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 sign() {
   jsign --storetype TRUSTEDSIGNING --keystore "$endpoint" --storepass "$signing_token" \
     --alias "$alias" --name 'Rutter Sage 50 Connector' "$1"
