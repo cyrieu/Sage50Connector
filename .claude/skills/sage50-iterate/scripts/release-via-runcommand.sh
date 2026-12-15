@@ -285,7 +285,7 @@ vm_pull() {
   vm_run "$body_upload" "SasHex=$(hex "$wurl")" "Path=$1"
   vm_sha=$(printf '%s\n' "$VM_OUT" | sed -n 's/^UPLOADED_SHA256=\([0-9A-Fa-f]*\).*/\1/p' | tail -1)
   az storage blob download --account-name "$storage_account" --account-key "$storage_key" \
-    -c "$container" -n "$run_id/$name" -f "$2" -o none --only-show-errors --overwrite
+    -c "$container" -n "$run_id/$name" -f "$2" -o none --only-show-errors --overwrite --no-progress
   sha=$(sha256 "$2")
   [ "$(echo "$sha" | tr a-f A-F)" = "$(echo "$vm_sha" | tr a-f A-F)" ] || {
     echo "sha256 mismatch pulling $1 ($sha vs $vm_sha)" >&2; return 1; }
@@ -295,7 +295,7 @@ vm_push() {
   local name rurl
   name="$(basename "$1").up"
   az storage blob upload --account-name "$storage_account" --account-key "$storage_key" \
-    -c "$container" -n "$run_id/$name" -f "$1" -o none --only-show-errors --overwrite
+    -c "$container" -n "$run_id/$name" -f "$1" -o none --only-show-errors --overwrite --no-progress
   rurl=$(sas "$name" r)
   vm_run "$body_download" "SasHex=$(hex "$rurl")" "Path=$2" "Sha256=$(sha256 "$1")"
 }
