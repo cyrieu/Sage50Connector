@@ -252,7 +252,11 @@ fi
 # Signing token first: fail before touching the VM if signing access is missing.
 signing_token=
 if [ "$build_only" != 1 ]; then
-  signing_token=$(az account get-access-token --subscription "$subscription" \
+  # The token is tenant-scoped; signing rights come from the Certificate Profile
+  # Signer role. Pass the subscription only when this identity can see it.
+  sub_args=()
+  if az account show --subscription "$subscription" -o none 2>/dev/null; then sub_args=(--subscription "$subscription"); fi
+  signing_token=$(az account get-access-token ${sub_args[@]+"${sub_args[@]}"} \
     --resource https://codesigning.azure.net --query accessToken --output tsv)
   [ -n "$signing_token" ] || { echo 'could not get an Azure Trusted Signing token' >&2; exit 1; }
 fi
