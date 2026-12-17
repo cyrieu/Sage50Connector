@@ -20,6 +20,9 @@
 #   SAGE50_SIGNING_ACCOUNT          (default RutterSigning)
 #   SAGE50_SIGNING_CERTIFICATE_PROFILE (default DynamicsCertificate)
 #   AWS_PROFILE                     (default ai-s3-publisher)
+#   SAGE50_TSA_URL                  RFC 3161 timestamp server for jsign
+#                                   (default https://timestamp.sectigo.com; jsign's
+#                                   default is plain HTTP, which some hosts block)
 # Optional:
 #   SAGE50_SKIP_PUBLISH=1           skip S3 publish (sign-only)
 #   SAGE50_RELEASE_NOTES            notes field in release.json
@@ -49,6 +52,7 @@ container="${SAGE50_RELEASE_CONTAINER:-releases}"
 subscription="${SAGE50_SIGNING_SUBSCRIPTION:-b9e10025-f93a-4383-9d47-c6d37f072ad2}"
 endpoint="${SAGE50_SIGNING_ENDPOINT:-https://eus.codesigning.azure.net/}"
 alias="${SAGE50_SIGNING_ACCOUNT:-RutterSigning}/${SAGE50_SIGNING_CERTIFICATE_PROFILE:-DynamicsCertificate}"
+tsa_url="${SAGE50_TSA_URL:-https://timestamp.sectigo.com}"
 export AWS_PROFILE="${AWS_PROFILE:-ai-s3-publisher}"
 
 sp_file="${SAGE50_AZURE_SP_FILE:-/home/box/secrets/azure-sp/sage50-release-ai.json}"
@@ -306,7 +310,8 @@ vm_push() {
 hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 sign() {
   jsign --storetype TRUSTEDSIGNING --keystore "$endpoint" --storepass "$signing_token" \
-    --alias "$alias" --name 'Rutter Sage 50 Connector' "$1"
+    --alias "$alias" --name 'Rutter Sage 50 Connector' \
+    --tsaurl "$tsa_url" "$1"
 }
 
 repo_vm='C:\src\Sage50Connector'
