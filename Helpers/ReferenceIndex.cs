@@ -67,6 +67,16 @@ namespace Sage50Connector.Helpers
         /// yet (inventory items, jobs) and for links between transactions, where
         /// the GUID *is* the id we report.
         /// </summary>
+        /// <summary>
+        /// The Sage ID for a raw key GUID, for references read outside the
+        /// public SDK types (see WriteCheckLines). Null when not indexed.
+        /// </summary>
+        public string ResolveGuid(Guid? key)
+        {
+            string id;
+            return key.HasValue && m_idsByKey.TryGetValue(key.Value, out id) ? id : null;
+        }
+
         public static string GuidOf(EntityReference reference)
         {
             if (reference == null || reference.IsEmpty)
