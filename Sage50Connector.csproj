@@ -80,6 +80,7 @@
     <Compile Include="Helpers\JobFetchCache.cs" />
     <Compile Include="Helpers\InvoiceWindowReader.cs" />
     <Compile Include="Helpers\ReferenceIndex.cs" />
+    <Compile Include="Helpers\WriteCheckLines.cs" />
     <Compile Include="Helpers\Rfc4180CsvParser.cs" />
     <Compile Include="Helpers\RuntimeEnvironment.cs" />
     <Compile Include="Helpers\AppVersion.cs" />

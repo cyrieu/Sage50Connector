@@ -1205,6 +1205,9 @@ namespace Sage50Connector.Helpers
                 int paymentsWithRecoveredExpenseLines = 0;
                 int unusedInvoiceLines = 0;
                 int unusedInvoiceWithAmount = 0;
+                int writeCheckPayments = 0;
+                int writeCheckLines = 0;
+                int writeCheckReadFailures = 0;
                 foreach (Payment payment in payments)
                 {
                     total++;
@@ -1276,6 +1279,39 @@ namespace Sage50Connector.Helpers
                     if (recoveredOnThisPayment)
                     {
                         paymentsWithRecoveredExpenseLines++;
+                    }
+
+                    // Checks entered in Sage's Write Checks window never reach
+                    // ApplyToExpenseLines; read their distribution from the
+                    // payment's domain rows instead (see WriteCheckLines).
+                    if (body.ExpenseLines.Count == 0 && usedInvoiceLines.Count == 0)
+                    {
+                        timer.Stage("lines WriteCheckRows");
+                        var checkLines = WriteCheckLines.Read(payment);
+                        if (checkLines == null)
+                        {
+                            writeCheckReadFailures++;
+                        }
+                        else if (checkLines.Count > 0)
+                        {
+                            writeCheckPayments++;
+                            foreach (var line in checkLines)
+                            {
+                                body.ExpenseLines.Add(new ExpenseLineBody
+                                {
+                                    ID = line.Key.HasValue ? line.Key.Value.ToString() : null,
+                                    LineType = "expense",
+                                    AccountID = index.ResolveGuid(line.Account),
+                                    Amount = line.Amount,
+                                    Description = line.Description,
+                                    Quantity = line.Quantity,
+                                    UnitPrice = line.UnitPrice,
+                                    InventoryItemGuid = line.InventoryItem.HasValue ? line.InventoryItem.Value.ToString() : null,
+                                });
+                                writeCheckLines++;
+                                expenseLineCount++;
+                            }
+                        }
                     }
 
                     timer.Stage("lines ApplyToInvoiceLines");
@@ -1362,6 +1398,10 @@ namespace Sage50Connector.Helpers
                         + " paymentsWithRecoveredExpenseLines=" + paymentsWithRecoveredExpenseLines
                         + " unusedInvoiceLines=" + unusedInvoiceLines
                         + " unusedInvoiceWithAmount=" + unusedInvoiceWithAmount + ".");
+                global::Sage50Connector.Program.WriteToFile(
+                    "EXPENSES write-check lines: paymentsWithWriteCheckLines=" + writeCheckPayments
+                        + " writeCheckLines=" + writeCheckLines
+                        + " writeCheckReadFailures=" + writeCheckReadFailures + ".");
                 timer.Complete(results.Count);
                 return results;
             }
